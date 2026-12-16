@@ -11,6 +11,8 @@ from urllib3.util.retry import Retry
 from botocore.exceptions import ClientError, EndpointConnectionError
 from threadlocal_aws.resources import cloudformation
 
+IMDS_URL = "http://169.254.169.254/"
+
 
 def get_retry(
     url,
@@ -31,7 +33,34 @@ def get_retry(
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
-    return session.get(url, timeout=5)
+    headers = {}
+    if url.startswith(IMDS_URL):
+        token = _imds_token()
+        if token:
+            headers["X-aws-ec2-metadata-token"] = token
+    return session.get(url, headers=headers, timeout=5)
+
+
+def _imds_token():
+    """Get an IMDSv2 session token, so that metadata reads work on instances
+    that require IMDSv2 (HttpTokens: required). Returns None if the token
+    endpoint is not available (e.g. in a container beyond the hop limit), in
+    which case the IMDSv1 call is attempted. A few quick tries with a short
+    timeout, so that an unreachable token endpoint does not delay the metadata
+    read for long."""
+    for _ in range(3):
+        try:
+            response = requests.put(
+                IMDS_URL + "latest/api/token",
+                headers={"X-aws-ec2-metadata-token-ttl-seconds": "300"},
+                timeout=1,
+            )
+            if response.status_code == 200:
+                return response.text
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(0.3)
+    return None
 
 
 def wait_net_service(server, port, timeout=None):

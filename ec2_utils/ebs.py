@@ -118,6 +118,13 @@ def volume_from_snapshot(
     encrypted=True,
     volume_type="gp2",
 ):
+    tag_array = _create_tag_array(
+        tag_key,
+        tag_value,
+        tags,
+        copytags,
+        ignore_missing_copytags=ignore_missing_copytags,
+    )
     snapshot = get_latest_snapshot(tag_key, tag_value)
     if snapshot:
         print("Found snapshot " + snapshot.id)
@@ -127,6 +134,7 @@ def volume_from_snapshot(
             size_gb=size_gb,
             encrypted=encrypted,
             volume_type=volume_type,
+            tags=tag_array,
         )
     else:
         if not size_gb:
@@ -137,15 +145,8 @@ def volume_from_snapshot(
             availability_zone=availability_zone,
             encrypted=encrypted,
             volume_type=volume_type,
+            tags=tag_array,
         )
-    tag_volume(
-        volume,
-        tag_key,
-        tag_value,
-        tags,
-        copytags,
-        ignore_missing_copytags=ignore_missing_copytags,
-    )
     device = first_free_device()
     print("Attaching volume " + volume + " to " + device)
     attach_volume(volume, device)
@@ -343,14 +344,29 @@ def get_latest_snapshot(tag_name, tag_value):
         return None
 
 
+def _tag_specifications(resource_type, tags):
+    # Tag at creation, so that IAM policies can require the tags
+    # (aws:RequestTag) and deny ec2:CreateTags on existing resources
+    if tags:
+        return [{"ResourceType": resource_type, "Tags": tags}]
+    return []
+
+
 def create_volume(
-    snapshot_id, availability_zone=None, size_gb=None, encrypted=True, volume_type="gp2"
+    snapshot_id,
+    availability_zone=None,
+    size_gb=None,
+    encrypted=True,
+    volume_type="gp2",
+    tags=None,
 ):
     args = {
         "SnapshotId": snapshot_id,
         "VolumeType": volume_type,
         "Encrypted": encrypted,
     }
+    if tags:
+        args["TagSpecifications"] = _tag_specifications("volume", tags)
     if not availability_zone:
         availability_zone = info().availability_zone()
     args["AvailabilityZone"] = availability_zone
@@ -362,9 +378,11 @@ def create_volume(
 
 
 def create_empty_volume(
-    size_gb, availability_zone=None, encrypted=True, volume_type="gp2"
+    size_gb, availability_zone=None, encrypted=True, volume_type="gp2", tags=None
 ):
     args = {"Size": size_gb, "VolumeType": volume_type, "Encrypted": encrypted}
+    if tags:
+        args["TagSpecifications"] = _tag_specifications("volume", tags)
     if not availability_zone:
         availability_zone = info().availability_zone()
     args["AvailabilityZone"] = availability_zone
@@ -556,8 +574,10 @@ def create_snapshot(
             if volume["Attachments"][0]["Device"] == device:
                 volume_id = volume["VolumeId"]
     if volume_id:
-        snap = ec2().create_snapshot(VolumeId=volume_id)
-        ec2().create_tags(Resources=[snap["SnapshotId"]], Tags=create_tags)
+        snap = ec2().create_snapshot(
+            VolumeId=volume_id,
+            TagSpecifications=_tag_specifications("snapshot", create_tags),
+        )
     else:
         raise Exception("Could not find volume for " + mount_path + "(" + device + ")")
     if wait:
